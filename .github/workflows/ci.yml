@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install nightly rustfmt
+        run: |
+          rustup toolchain install nightly-2026-11-08 --profile minimal --component rustfmt
+          echo "RUSTFMT=$(rustup which --toolchain nightly-2026-11-08 rustfmt)" >> "$GITHUB_ENV"
+
+      - uses: taiki-e/install-action@taplo
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: |
+          taplo format --check
+          cargo fmt --all -- --check
+          for sub in crates/apple crates/gpui crates/linux crates/windows; do cargo fmt --manifest-path "$sub/Cargo.toml" -- --check; done
+
+      - name: Check docs and package
+        run: |
+          cargo doc --no-deps
+          cargo package --list
+          for sub in crates/linux crates/apple crates/windows crates/gpui; do cargo package --list --manifest-path "$sub/Cargo.toml"; done
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        run: |
+          cargo test --locked
+
+  wasm-check:
+    name: check (wasm32-unknown-unknown)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install target
+        run: rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-unknown-unknown
+
+      - name: Check wasm32 target
+        run: cargo check --locked --all-targets --target wasm32-unknown-unknown
+
+  linux-adapter:
+    name: adapter (linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/linux
+
+      - name: Install Linux GTK4 & WebKitGTK development libraries
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev pkg-config
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path crates/linux/Cargo.toml --all-targets -- -D warnings
+
+  apple-adapter:
+    name: adapter (apple)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/apple
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path crates/apple/Cargo.toml --all-targets -- -D warnings
+
+  windows-adapter:
+    name: adapter (windows)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/windows
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path crates/windows/Cargo.toml --all-targets -- -D warnings
+
+  gpui-adapter:
+    name: adapter (gpui, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/gpui
+
+      - name: Install Linux GPUI development libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev libxcb1-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev pkg-config
+
+      - name: Run Clippy
+        run: cargo +stable clippy --manifest-path crates/gpui/Cargo.toml --all-targets -- -D warnings

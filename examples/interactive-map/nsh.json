@@ -1,0 +1,14 @@
+{
+  "name": "nsh-map-interactive-example",
+  "id": "dev.nsh.map.example.interactive",
+  "version": "1.0.0",
+  "build": 1,
+  "capabilities": {
+    "windows": true
+  },
+  "dependencies": {
+    "nsh-map": {
+      "path": "../.."
+    }
+  }
+}

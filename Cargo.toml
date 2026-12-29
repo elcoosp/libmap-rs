@@ -1,0 +1,47 @@
+[package]
+name = "nsh-map"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "Interactive Web Mercator tile, GeoJSON, marker, and polyline map module and MapView component for Native Shell"
+homepage = "https://github.com/honsunrise/nsh-map"
+repository = "https://github.com/honsunrise/nsh-map"
+keywords = ["nsh", "nshm", "map", "geojson", "mercator"]
+readme = "README.md"
+include = [
+  "/src/**",
+  "/tests/**",
+  "/examples/**",
+  "/README.md",
+  "/LICENSE-APACHE",
+  "/Cargo.toml",
+  "/nsh.json",
+]
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+nsh-core = { version = "=0.11.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+nsh-core = { version = "=0.11.1", features = ["declarations"] }
+nsh-engine = { version = "=0.11.1", default-features = false }
+nsh-testing = { version = "=0.11.1", default-features = false, features = [
+  "bundle",
+  "live",
+] }
+tempfile = "3"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"

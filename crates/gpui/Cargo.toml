@@ -1,0 +1,42 @@
+[package]
+name = "nsh-map-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "GPUI NativeView adapter for nsh-map"
+homepage = "https://github.com/honsunrise/nsh-map"
+repository = "https://github.com/honsunrise/nsh-map"
+readme = "../../README.md"
+keywords = ["nsh", "nshm", "map", "gpui"]
+include = ["/src/**", "/Cargo.toml"]
+
+[workspace]
+resolver = "3"
+
+[features]
+default = []
+runtime-shaders = ["nsh-platform-gpui/runtime-shaders"]
+
+[dependencies]
+log = "0.4"
+nsh-core = { version = "=0.11.1", default-features = false }
+nsh-map = { version = "=0.1.0", path = "../.." }
+nsh-platform-gpui = { version = "=0.11.1", default-features = false }
+serde_json = "1"
+wry = { package = "lb-wry", version = "=0.53.3", default-features = false, features = [
+  "os-webview",
+  "x11",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
+gpui-fast = { version = "=0.1.23", default-features = false }
+gpui-fast-macros = "=0.1.23"
+gpui-fast-platform = { version = "=0.1.23", default-features = false }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"

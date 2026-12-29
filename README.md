@@ -1,0 +1,121 @@
+# nsh-map
+
+Interactive Web Mercator tile, GeoJSON, marker, and polyline map library and `MapView` component for Native Shell (`nsh` `0.11.1`).
+
+## Features
+
+- **Pure-Rust Web Mercator Engine**: `lng_lat_to_screen`, `screen_to_lng_lat`, `lng_lat_to_tile`, `visible_tiles`, polar latitude clamping (`±85.05112878°`), and antimeridian wrapping.
+- **GeoJSON & Vector Overlays**: RFC 7946 `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `GeometryCollection`, `Feature`, and `FeatureCollection` parser and straight-RGBA8 raster compositor alongside `MapMarker` and `MapPolyline`.
+- **Capability-Gated Tile Fetcher & LRU Cache**: Enforces `System::check_connection`, `Access::allows_http`, and `System::readable_file` across `http://`, `https://`, `file://`, and `asset:/` tile templates.
+- **Dual Rendering Modes**:
+  - `raster` (default): Composites tiles, GeoJSON, polylines, and markers into straight RGBA8 via `ImageSrc::rgba` with pan, wheel zoom, and marker hit-testing.
+  - `native`: Emits the `nsh-map.mapview` `NativeView` protocol backed by `[workspace]`-isolated adapters under `crates/linux`, `crates/apple`, `crates/windows`, and `crates/gpui`.
+
+## Required NSH Capabilities
+
+Declare tile host origins in `nsh.json`:
+
+```json
+{
+  "capabilities": {
+    "network": {
+      "hosts": ["tile.openstreetmap.org"]
+    }
+  }
+}
+```
+
+For `file://` tile templates, declare `capabilities.fs.read`.
+
+## Usage
+
+### Rust Component
+
+```rust
+use nsh_core::prelude::*;
+use nsh_map::{LngLat, MapMarker, map_view};
+
+fn example() -> impl IntoElement {
+    map_view()
+        .center(LngLat::new(-122.4194, 37.7749))
+        .zoom(12.0)
+        .tile_url_template(Some("https://tile.openstreetmap.org/{z}/{x}/{y}.png".to_owned()))
+        .markers(vec![MapMarker {
+            id: "sf".to_owned(),
+            position: LngLat::new(-122.4194, 37.7749),
+            title: Some("San Francisco".to_owned()),
+            color: Some("#ef4444".to_owned()),
+        }])
+}
+```
+
+### TSX
+
+```tsx
+import { MapView } from "nsh-map";
+
+export function App() {
+  return (
+    <MapView
+      center={{ lng: -122.4194, lat: 37.7749 }}
+      zoom={12}
+      tileUrlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+      onRegionChange={(e) => console.log(e.camera)}
+      onMarkerPress={(e) => console.log(e.id)}
+    />
+  );
+}
+```
+
+## Examples
+
+A standalone Native Shell (`0.11.1`) TSX example application lives under [`examples/`](examples/README.md):
+
+- [`examples/interactive-map`](examples/interactive-map): Offline `<MapView />` viewer with bundled local PNG tiles, San Francisco and Tokyo markers, a trans-Pacific polyline, a GeoJSON overlay, and interactive camera controls (`Zoom In`, `Fly to Tokyo`, `Reset San Francisco`).
+
+## Platform Support
+
+| Target | Mode | Backing |
+|---|---|---|
+| Native & `wasm32-unknown-unknown` | `raster` (default) | Pure-Rust Mercator + GeoJSON + RGBA8 compositor (`ImageSrc::rgba`); `Map::render_snapshot_rgba` synchronous HTTP/file fetching is native-only |
+| Linux (`crates/linux`) | `native` | GTK 4 + WebKitGTK 6.0 (`nsh-map.mapview`) |
+| macOS / iOS (`crates/apple`) | `native` | AppKit / UIKit + `WKWebView` (`nsh-map.mapview`) |
+| Windows (`crates/windows`) | `native` | Win32 + WebView2 (`nsh-map.mapview`) |
+| GPUI (`crates/gpui`) | `native` | GPUI Fast + `lb-wry` (`nsh-map.mapview`) |
+
+## Host Configuration & Limits
+
+- **Placeholder path anchors (`${pluginDir}`, relative roots) & asset bases**: In NSH `0.11.1`, `Bundle::with_system_paths` and `EngineConfig.assets` are not exposed to component `Ambient` context (`nsh_core::element`). Hosts that authorize `file://` tile paths via `${pluginDir}` or relative roots for `<MapView>` / `native_map_view()` should pass `TrustedPaths` via `EngineConfig::context.with(paths)` (and optional `RefuseConnections` via `EngineConfig::context.with(refuse)`). Similarly, hosts that want `asset:/` tiles inside `<MapView>` / `native_map_view()` to enforce canonical directory containment (or route `AssetBase::Http` fetches and HTTP redirects through the app's `Access` network capabilities rather than `nsh-core 0.11.1`'s opaque `AssetReader`) should inject `AssetBase` via `EngineConfig::context.with(asset_base)`.
+- **File opening, payload, cache & decoding bounds**: Local `file://` reads and contained directory-backed `asset:/` reads open paths with `O_NONBLOCK | O_NOFOLLOW` (Unix) or `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), verify the opened handle is a regular file (and for contained assets re-verify root containment and Unix `(dev, ino)` identity before reading), and enforce an 8 MiB streaming read cap (`MAX_TILE_BYTES`) plus 1024×1024 pre-decode `image::Limits`. Note that `nsh-core 0.11.1`'s `System::readable_file()` returns a `PathBuf` rather than a directory descriptor, so ancestor-directory rename races above the leaf path remain an upstream `nsh-core 0.11.1` boundary. Component HTTP tile fetches enforce a 15 s end-to-end timeout per tile via `nsh_core::element::timer`; for transfers handled by `nsh-core 0.11.1`'s `element::fetch`, `nsh-core` buffers the full response body before delivering `HttpResponse`, and `nsh-map` enforces `MAX_TILE_BYTES` immediately upon receipt before decoding. In-memory tile caches enforce a 128 MiB hard byte budget (`DEFAULT_TILE_CACHE_MAX_BYTES`) across decoded RGBA pixels, retained encoded PNG bytes, and cached Native data URLs.
+- **GPUI native surface clipping**: `crates/gpui` intersects the native WebView placement rectangle with GPUI's effective `ContentMask` from `window.content_mask()` and hides the child surface whenever the visible intersection is empty.
+
+## Development
+
+This repository uses [devenv](https://devenv.sh/) (native 2.x workflow) with:
+
+- Pinned Rust toolchain in `rust-toolchain.toml` (`1.99.1`, MSRV `1.97`) via `oxalica/rust-overlay`
+- Nightly `rustfmt` (`RUSTFMT`), `taplo`, and `nodejs` (for Native bridge JS verification tests)
+- Native Shell CLI (`nsh 0.11.1`) via [`honsunrise/nsh-nix`](https://github.com/honsunrise/nsh-nix)
+
+Enter the shell or run project commands directly (works identically in CI without direnv):
+
+```sh
+# Enter interactive development shell
+devenv shell
+
+# Verify tools provided by the environment
+devenv shell -- nsh --version
+
+# Format TOML and Rust sources
+devenv shell -- taplo format
+devenv shell -- cargo fmt --all
+
+# Run the full check suite (taplo, rustfmt, clippy, and tests)
+devenv shell rust-check
+```
+
+## Verification
+
+```bash
+nix-shell -p gcc --run "cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets"
+```

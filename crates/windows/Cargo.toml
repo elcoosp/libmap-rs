@@ -1,0 +1,36 @@
+[package]
+name = "nsh-map-windows"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "Apache-2.0"
+description = "Windows WebView2 NativeView adapter for nsh-map"
+homepage = "https://github.com/honsunrise/nsh-map"
+repository = "https://github.com/honsunrise/nsh-map"
+readme = "../../README.md"
+keywords = ["nsh", "nshm", "map", "webview2"]
+include = ["/src/**", "/Cargo.toml"]
+
+[workspace]
+
+[dependencies]
+log = "0.4"
+nsh-core = { version = "=0.11.1", default-features = false }
+nsh-map = { version = "=0.1.0", path = "../.." }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "=0.11.1", default-features = false }
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_HiDpi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
