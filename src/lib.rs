@@ -1,6 +1,7 @@
 //! Pure-Rust Web Mercator projection, slippy-map tile cache and fetcher, RFC 7946 GeoJSON
 //! parser, marker/polyline geometry, and straight-RGBA8 software map compositor.
 
+pub mod bowing;
 pub mod cluster;
 pub mod compositor;
 pub mod error;
@@ -9,6 +10,10 @@ pub mod projection;
 pub mod tiles;
 pub mod types;
 
+pub use bowing::{
+    BOW_MAX, BOW_STEP, CURVE_SEGMENTS, OVERLAP_EPS, bow_polylines, compute_bows, curve_points,
+    curve_points_with_segments,
+};
 pub use cluster::{
     ClusterOptions, DEFAULT_CLUSTER_DEG, DEFAULT_CLUSTER_MIN_ZOOM, JITTER_EPS_DEG, MapCluster, MarkerLayer,
     cluster_markers, jitter_position, marker_layer,
