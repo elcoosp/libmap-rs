@@ -14,6 +14,7 @@ fn marker(id: &str, lng: f64, lat: f64) -> MapMarker {
         position: LngLat::new(lng, lat),
         title: None,
         color: None,
+        size: None,
     }
 }
 
