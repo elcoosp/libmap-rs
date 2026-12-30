@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.101"
 license = "Apache-2.0"
 description = "GPUI NativeView adapter for nsh-map"
-homepage = "https://github.com/honsunrise/libmap-rs"
 repository = "https://github.com/honsunrise/libmap-rs"
 readme = "../../README.md"
 keywords = ["nsh", "nshm", "map", "gpui"]

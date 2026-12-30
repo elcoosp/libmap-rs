@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "Interactive Web Mercator tile, GeoJSON, marker, and polyline map module and MapView component for Native Shell"
-homepage.workspace = true
 repository.workspace = true
 keywords = ["nsh", "nshm", "map", "geojson", "mercator"]
 categories = ["graphics", "rendering"]
