@@ -1,6 +1,6 @@
 # nsh-map Examples
 
-Standalone [Native Shell (NSH)](https://nsh.dev) (`0.11.1`) TSX application demonstrating interactive offline Web Mercator tile rendering, vector overlays, and camera controls with `nsh-map`.
+Standalone [Native Shell (NSH)](https://nsh.dev) (`0.12.0`) TSX application demonstrating interactive offline Web Mercator tile rendering, vector overlays, and camera controls with `nsh-map`.
 
 | Example | APIs Demonstrated | Capabilities |
 | --- | --- | --- |
