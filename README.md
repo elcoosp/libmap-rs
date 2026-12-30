@@ -1,13 +1,22 @@
-# nsh-map
+# libmap-rs
 
-Interactive Web Mercator tile, GeoJSON, marker, and polyline map library and `MapView` component for Native Shell (`nsh` `0.11.1`).
+Pure-Rust Web Mercator projection, slippy-map tile cache and fetcher, RFC 7946 GeoJSON parser, and straight-RGBA8 software map compositor, shipped with its Native Shell (`nsh` `0.11.1`) module wrapper (`nsh-map`) and platform `NativeView` adapters.
+
+Repository: <https://github.com/honsunrise/libmap-rs>
+
+## Workspace Layout
+
+- Root crate (`libmap-rs`): Pure-Rust map engine (`#![forbid(unsafe_code)]`) with zero `nsh-core` dependency by default (`default = []`) and optional `nsh` feature for `nsh-core` `JsObject` / `PropEnum` derives. Owns Web Mercator projection (`projection`), RFC 7946 GeoJSON parser (`geojson`), software RGBA8 compositor (`compositor`), tile URL expansion, LRU cache, bounded file/asset readers, PNG decoding, and HTTP tile fetching (`tiles`), CSS Color Level 4 parsing, and shared map data types (`types`, `error`).
+- `crates/nsh-map` (`nsh-map`): Native Shell module (`#![forbid(unsafe_code)]`) re-exporting all public types, errors, and functions from `libmap-rs`, adding NSH capability-enforced tile authorization (`authorize_tile_url`, `fetch_tile_bytes_and_decode`), the `Map` module, the `<MapView />` and `native_map_view()` components, and the HTML/JS `bridge` protocol.
+- `crates/nsh-map/examples/interactive-map`: Standalone offline TSX `<MapView />` example application verified headless via `nsh-testing`.
+- Isolated platform adapter workspaces (`crates/linux`, `crates/apple`, `crates/windows`, `crates/gpui`): Host `NativeView` (`nsh-map.mapview`) bindings backed by WebKitGTK 6.0, `WKWebView`, WebView2, and GPUI + `lb-wry`.
 
 ## Features
 
 - **Pure-Rust Web Mercator Engine**: `lng_lat_to_screen`, `screen_to_lng_lat`, `lng_lat_to_tile`, `visible_tiles`, polar latitude clamping (`±85.05112878°`), and antimeridian wrapping.
 - **GeoJSON & Vector Overlays**: RFC 7946 `Point`, `MultiPoint`, `LineString`, `MultiLineString`, `Polygon`, `MultiPolygon`, `GeometryCollection`, `Feature`, and `FeatureCollection` parser and straight-RGBA8 raster compositor alongside `MapMarker` and `MapPolyline`.
-- **Capability-Gated Tile Fetcher & LRU Cache**: Enforces `System::check_connection`, `Access::allows_http`, and `System::readable_file` across `http://`, `https://`, `file://`, and `asset:/` tile templates.
-- **Dual Rendering Modes**:
+- **Bounded Tile Fetcher & LRU Cache**: Pure-Rust `TileCache` with 128 MiB default byte budget, 8 MiB payload limit (`MAX_TILE_BYTES`), 1024×1024 PNG pre-decode limits, bounded regular-file/contained-asset reads, and policy-hooked HTTP(S) fetching (`fetch_http_tile`, `fetch_http_tile_with_policy`). In `nsh-map`, enforces `Access::http_url`, `RefuseConnections`, and `System::readable_file` across `http://`, `https://`, `file://`, and `asset:/` tile templates.
+- **Dual Rendering Modes (`nsh-map`)**:
   - `raster` (default): Composites tiles, GeoJSON, polylines, and markers into straight RGBA8 via `ImageSrc::rgba` with pan, wheel zoom, and marker hit-testing.
   - `native`: Emits the `nsh-map.mapview` `NativeView` protocol backed by `[workspace]`-isolated adapters under `crates/linux`, `crates/apple`, `crates/windows`, and `crates/gpui`.
 
@@ -29,7 +38,40 @@ For `file://` tile templates, declare `capabilities.fs.read`.
 
 ## Usage
 
-### Rust Component
+### Pure Rust (`libmap-rs`)
+
+```rust
+use libmap_rs::{
+    DEFAULT_BACKGROUND_RGBA, DEFAULT_GRID_RGBA, LngLat, MapCamera, MapMarker, ViewportSize,
+    composite_map_rgba,
+};
+
+let viewport = ViewportSize::new(512, 384)?;
+let camera = MapCamera {
+    center: LngLat::new(-122.4194, 37.7749),
+    zoom: 12.0,
+    bearing: None,
+    pitch: None,
+};
+let markers = vec![MapMarker {
+    id: "sf".to_owned(),
+    position: LngLat::new(-122.4194, 37.7749),
+    title: Some("San Francisco".to_owned()),
+    color: Some("#ef4444".to_owned()),
+}];
+let rgba = composite_map_rgba(
+    viewport,
+    camera,
+    &[],
+    None,
+    &[],
+    &markers,
+    DEFAULT_BACKGROUND_RGBA,
+    DEFAULT_GRID_RGBA,
+)?;
+```
+
+### Native Shell Rust Component (`nsh-map`)
 
 ```rust
 use nsh_core::prelude::*;
@@ -49,7 +91,7 @@ fn example() -> impl IntoElement {
 }
 ```
 
-### TSX
+### Native Shell TSX (`nsh-map`)
 
 ```tsx
 import { MapView } from "nsh-map";
@@ -69,15 +111,15 @@ export function App() {
 
 ## Examples
 
-A standalone Native Shell (`0.11.1`) TSX example application lives under [`examples/`](examples/README.md):
+A standalone Native Shell (`0.11.1`) TSX example application lives under [`crates/nsh-map/examples/`](crates/nsh-map/examples/README.md):
 
-- [`examples/interactive-map`](examples/interactive-map): Offline `<MapView />` viewer with bundled local PNG tiles, San Francisco and Tokyo markers, a trans-Pacific polyline, a GeoJSON overlay, and interactive camera controls (`Zoom In`, `Fly to Tokyo`, `Reset San Francisco`).
+- [`crates/nsh-map/examples/interactive-map`](crates/nsh-map/examples/interactive-map): Offline `<MapView />` viewer with bundled local PNG tiles, San Francisco and Tokyo markers, a trans-Pacific polyline, a GeoJSON overlay, and interactive camera controls (`Zoom In`, `Fly to Tokyo`, `Reset San Francisco`).
 
 ## Platform Support
 
 | Target | Mode | Backing |
 |---|---|---|
-| Native & `wasm32-unknown-unknown` | `raster` (default) | Pure-Rust Mercator + GeoJSON + RGBA8 compositor (`ImageSrc::rgba`); `Map::render_snapshot_rgba` synchronous HTTP/file fetching is native-only |
+| Native & `wasm32-unknown-unknown` | `raster` (default) | Pure-Rust Mercator + GeoJSON + RGBA8 compositor (`libmap-rs` / `ImageSrc::rgba`); synchronous HTTP/file fetching is native-only |
 | Linux (`crates/linux`) | `native` | GTK 4 + WebKitGTK 6.0 (`nsh-map.mapview`) |
 | macOS / iOS (`crates/apple`) | `native` | AppKit / UIKit + `WKWebView` (`nsh-map.mapview`) |
 | Windows (`crates/windows`) | `native` | Win32 + WebView2 (`nsh-map.mapview`) |
@@ -110,12 +152,10 @@ devenv shell -- nsh --version
 devenv shell -- taplo format
 devenv shell -- cargo fmt --all
 
-# Run the full check suite (taplo, rustfmt, clippy, and tests)
+# Run the full check suite (taplo, rustfmt, clippy, tests, and docs)
 devenv shell rust-check
 ```
 
-## Verification
+## License
 
-```bash
-nix-shell -p gcc --run "cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets"
-```
+Apache-2.0

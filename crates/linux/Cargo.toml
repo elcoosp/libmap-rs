@@ -1,12 +1,12 @@
 [package]
 name = "nsh-map-linux"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.97"
 license = "Apache-2.0"
 description = "Linux (GTK 4, WebKitGTK 6.0) NativeView adapter for nsh-map"
-homepage = "https://github.com/honsunrise/nsh-map"
-repository = "https://github.com/honsunrise/nsh-map"
+homepage = "https://github.com/honsunrise/libmap-rs"
+repository = "https://github.com/honsunrise/libmap-rs"
 readme = "../../README.md"
 keywords = ["nsh", "nshm", "map", "gtk", "webkitgtk"]
 include = ["/src/**", "/Cargo.toml"]
@@ -15,7 +15,7 @@ include = ["/src/**", "/Cargo.toml"]
 
 [dependencies]
 nsh-core = { version = "=0.11.1", default-features = false }
-nsh-map = { version = "=0.1.0", path = "../.." }
+nsh-map = { version = "=0.1.1", path = "../nsh-map" }
 serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]

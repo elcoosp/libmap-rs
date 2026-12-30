@@ -11,7 +11,7 @@ Standalone [Native Shell (NSH)](https://nsh.dev) (`0.11.1`) TSX application demo
 Add `nsh-map` to your app's `nsh.json` via the NSH CLI:
 
 ```sh
-nsh add --path /path/to/nsh-map
+nsh add --path /path/to/libmap-rs/crates/nsh-map
 ```
 
 Bundled `asset:/` tile templates require no network or filesystem capabilities. For remote HTTP(S) tile servers, declare `capabilities.network.hosts`; for local `file://` tile directories, declare `capabilities.fs.read`:
@@ -34,7 +34,7 @@ Bundled `asset:/` tile templates require no network or filesystem capabilities. 
 Launch the interactive example with the NSH CLI (uses bundled offline PNG tiles under `examples/interactive-map/tiles/` with zero external network calls):
 
 ```sh
-devenv shell -- nsh run examples/interactive-map
+devenv shell -- nsh run crates/nsh-map/examples/interactive-map
 ```
 
 ## Automated Headless Verification
@@ -42,5 +42,5 @@ devenv shell -- nsh run examples/interactive-map
 The example application (`App.tsx` and `App.test.tsx`) is verified end-to-end by the integration test suite:
 
 ```sh
-devenv shell -- cargo test --locked --test examples_e2e
+devenv shell -- cargo test -p nsh-map --test examples_e2e
 ```

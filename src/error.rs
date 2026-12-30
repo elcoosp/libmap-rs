@@ -1,8 +1,6 @@
-//! Typed errors for `nsh-map` with stable NSH `JsError` error codes.
+//! Typed errors for `libmap-rs` (with optional NSH `JsError` mapping under the `nsh` feature).
 
 use std::fmt;
-
-use nsh_core::element::{JsError, codes};
 
 /// Errors returned by map projection, GeoJSON parsing, tile fetching, and compositing.
 #[derive(Debug)]
@@ -62,8 +60,11 @@ impl From<std::io::Error> for MapError {
     }
 }
 
-impl From<MapError> for JsError {
+#[cfg(feature = "nsh")]
+impl From<MapError> for nsh_core::element::JsError {
     fn from(err: MapError) -> Self {
+        use nsh_core::element::{JsError, codes};
+
         match err {
             MapError::AccessDenied {
                 permission,

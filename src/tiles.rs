@@ -1,4 +1,5 @@
-//! Slippy-map tile URL expansion, NSH capability authorization, bounded LRU cache, and HTTP/file fetcher.
+//! Slippy-map tile URL expansion, bounded LRU cache, PNG decoder, bounded file reader,
+//! and HTTP tile fetcher.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,17 +13,13 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use nsh_core::access::Access;
-use nsh_core::element::{RefuseConnections, System};
-use nsh_core::image::AssetBase;
-
 use crate::error::MapError;
 use crate::types::TileCoord;
 
 /// Maximum decoded tile edge size accepted from an external source (guards against decompression bombs).
 const MAX_TILE_DIMENSION: u32 = 1024;
 /// Maximum encoded tile payload size in bytes (8 MiB).
-pub(crate) const MAX_TILE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_TILE_BYTES: usize = 8 * 1024 * 1024;
 /// Default hard in-memory byte budget for [`TileCache`] (128 MiB).
 pub const DEFAULT_TILE_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum HTTP redirects followed per tile request.
@@ -351,178 +348,14 @@ pub fn expand_tile_url(template: &str, coord: TileCoord) -> Result<String, MapEr
     Ok(expanded)
 }
 
-/// Verifies that `sys` permits accessing `url` according to NSH network/filesystem capabilities.
-pub fn authorize_tile_url(url: &str, sys: &System) -> Result<(), MapError> {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let normalized = sys
-            .access
-            .http_url("GET", url)
-            .ok_or_else(|| MapError::AccessDenied {
-                permission: "network",
-                resource: url.to_owned(),
-                message: format!("network capability does not allow GET {url}"),
-            })?;
-        check_connection_policy(&normalized, sys.refuse_connections.as_ref())?;
-        return Ok(());
-    }
-
-    if url.starts_with("file://") {
-        let local_path = file_url_to_local_path(url)?;
-        resolve_readable_file(url, &local_path, sys)?;
-        return Ok(());
-    }
-
-    if let Some(asset_rel) = url.strip_prefix("asset:/") {
-        let asset_path = strip_uri_query_fragment(url);
-        if !nsh_core::access::is_inside_assets(asset_path) {
-            return Err(MapError::AccessDenied {
-                permission: "fs",
-                resource: url.to_owned(),
-                message: format!("asset URI escapes bundled directory: {url}"),
-            });
-        }
-        if !sys.access.allows_http("GET", url) {
-            return Err(MapError::AccessDenied {
-                permission: "network",
-                resource: url.to_owned(),
-                message: format!("asset access denied for {url}"),
-            });
-        }
-        if let Some(AssetBase::Http(base_url)) = &sys.asset_base {
-            let rel = asset_rel.trim_start_matches('/');
-            let resolved = format!("{}/{rel}", base_url.trim_end_matches('/'));
-            let normalized = sys
-                .access
-                .http_url("GET", &resolved)
-                .ok_or_else(|| MapError::AccessDenied {
-                    permission: "network",
-                    resource: resolved.clone(),
-                    message: format!("network capability does not allow GET {resolved}"),
-                })?;
-            check_connection_policy(&normalized, sys.refuse_connections.as_ref())?;
-        }
-        return Ok(());
-    }
-
-    Err(MapError::InvalidInput(format!("unsupported tile URL scheme in `{url}`")))
-}
-
-/// Fetches and decodes one tile after pre-validating `sys` on the caller thread,
-/// returning raw encoded bytes alongside decoded RGBA8.
-pub fn fetch_tile_bytes_and_decode(
-    url: &str,
-    sys: &System,
-    timeout_ms: u64,
-) -> Result<(DecodedTile, Vec<u8>), MapError> {
-    let resolved_file = authorize_and_resolve_tile(url, sys)?;
-    fetch_authorized_tile_with_policy(
-        url,
-        Arc::clone(&sys.access),
-        sys.refuse_connections.as_ref(),
-        sys.asset_base.clone(),
-        resolved_file,
-        timeout_ms,
-    )
-}
-
-/// Resolved, capability-authorized tile target for component tile loading.
-pub(crate) enum AuthorizedTileTarget {
-    /// Fetch via NSH `element::fetch` using a WHATWG-normalized HTTP(S) URL.
-    Http(String),
-    /// Fetch via NSH `element::fetch` using an opaque `asset:/` URI when no `AssetBase` was injected.
-    OpaqueAsset(String),
-    /// Read bounded local regular file resolved via `System::readable_file`.
-    LocalFile(PathBuf),
-    /// Read bounded contained asset directly from host-injected `AssetBase::Directory` / `Directories`.
-    ContainedAsset { dirs: Vec<PathBuf>, rel: String },
-}
-
-/// Authorizes `url` against `sys` on the engine thread and resolves the concrete fetch target.
-pub(crate) fn authorize_component_tile(url: &str, sys: &System) -> Result<AuthorizedTileTarget, MapError> {
-    if url.starts_with("http://") || url.starts_with("https://") {
-        let normalized = sys
-            .access
-            .http_url("GET", url)
-            .ok_or_else(|| MapError::AccessDenied {
-                permission: "network",
-                resource: url.to_owned(),
-                message: format!("network capability does not allow GET {url}"),
-            })?
-            .into_owned();
-        check_connection_policy(&normalized, sys.refuse_connections.as_ref())?;
-        return Ok(AuthorizedTileTarget::Http(normalized));
-    }
-
-    if url.starts_with("file://") {
-        let local_path = file_url_to_local_path(url)?;
-        let resolved = resolve_readable_file(url, &local_path, sys)?;
-        return Ok(AuthorizedTileTarget::LocalFile(resolved));
-    }
-
-    if let Some(asset_rel) = url.strip_prefix("asset:/") {
-        let asset_path = strip_uri_query_fragment(url);
-        if !nsh_core::access::is_inside_assets(asset_path) {
-            return Err(MapError::AccessDenied {
-                permission: "fs",
-                resource: url.to_owned(),
-                message: format!("asset URI escapes bundled directory: {url}"),
-            });
-        }
-        if !sys.access.allows_http("GET", url) {
-            return Err(MapError::AccessDenied {
-                permission: "network",
-                resource: url.to_owned(),
-                message: format!("asset access denied for {url}"),
-            });
-        }
-        let rel = asset_rel.trim_start_matches('/');
-        let file_rel = strip_uri_query_fragment(rel);
-        return match &sys.asset_base {
-            Some(AssetBase::Http(base_url)) => {
-                let resolved = format!("{}/{rel}", base_url.trim_end_matches('/'));
-                let normalized = sys
-                    .access
-                    .http_url("GET", &resolved)
-                    .ok_or_else(|| MapError::AccessDenied {
-                        permission: "network",
-                        resource: resolved.clone(),
-                        message: format!("network capability does not allow GET {resolved}"),
-                    })?
-                    .into_owned();
-                check_connection_policy(&normalized, sys.refuse_connections.as_ref())?;
-                Ok(AuthorizedTileTarget::Http(normalized))
-            },
-            Some(AssetBase::Directory(dir)) => Ok(AuthorizedTileTarget::ContainedAsset {
-                dirs: vec![dir.clone()],
-                rel: file_rel.to_owned(),
-            }),
-            Some(AssetBase::Directories(dirs)) => Ok(AuthorizedTileTarget::ContainedAsset {
-                dirs: dirs.clone(),
-                rel: file_rel.to_owned(),
-            }),
-            None => Ok(AuthorizedTileTarget::OpaqueAsset(url.to_owned())),
-        };
-    }
-
-    Err(MapError::InvalidInput(format!("unsupported tile URL scheme in `{url}`")))
-}
-
-/// Authorizes `url` against `sys` on the engine thread, resolving any `file://` path.
-pub fn authorize_and_resolve_tile(url: &str, sys: &System) -> Result<Option<PathBuf>, MapError> {
-    if url.starts_with("file://") {
-        let local_path = file_url_to_local_path(url)?;
-        return Ok(Some(resolve_readable_file(url, &local_path, sys)?));
-    }
-    authorize_tile_url(url, sys)?;
-    Ok(None)
-}
-
-fn strip_uri_query_fragment(uri: &str) -> &str {
+/// Strips any `?query` or `#fragment` suffix from `uri`.
+pub fn strip_uri_query_fragment(uri: &str) -> &str {
     uri.split(['?', '#']).next().unwrap_or(uri)
 }
 
+/// Converts a `file://` URL (including `${placeholder}/...` prefixes) into a local UTF-8 path string.
 #[cfg(not(target_arch = "wasm32"))]
-fn file_url_to_local_path(url: &str) -> Result<String, MapError> {
+pub fn file_url_to_local_path(url: &str) -> Result<String, MapError> {
     let rest = url
         .strip_prefix("file://")
         .ok_or_else(|| MapError::InvalidInput(format!("expected file:// URL, got `{url}`")))?;
@@ -543,6 +376,14 @@ fn file_url_to_local_path(url: &str) -> Result<String, MapError> {
     path.into_os_string()
         .into_string()
         .map_err(|_| MapError::InvalidInput(format!("non-UTF-8 file path in `{url}`")))
+}
+
+/// Returns an error on `wasm32` targets where local `file://` URLs are unsupported.
+#[cfg(target_arch = "wasm32")]
+pub fn file_url_to_local_path(url: &str) -> Result<String, MapError> {
+    Err(MapError::InvalidInput(format!(
+        "local file:// tile URLs are not supported on wasm32: `{url}`"
+    )))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -579,13 +420,6 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn file_url_to_local_path(url: &str) -> Result<String, MapError> {
-    Err(MapError::InvalidInput(format!(
-        "local file:// tile URLs are not supported on wasm32: `{url}`"
-    )))
-}
-
 #[cfg(unix)]
 const fn unix_open_flags() -> i32 {
     libc::O_NONBLOCK | libc::O_NOFOLLOW
@@ -601,11 +435,19 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
-/// Reads at most `MAX_TILE_BYTES` from a local regular file using non-blocking no-follow open
+/// Reads at most [`MAX_TILE_BYTES`] from a local regular file using non-blocking no-follow open
 /// flags, rejecting leaf symlinks, non-regular files (e.g. FIFOs), and oversized payloads.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_bounded_file(path: &Path, url: &str) -> Result<Vec<u8>, MapError> {
+pub fn read_bounded_file(path: &Path, url: &str) -> Result<Vec<u8>, MapError> {
     read_bounded_file_verified(path, url, None)
+}
+
+/// Returns an error on `wasm32` targets where local file reads are unsupported.
+#[cfg(target_arch = "wasm32")]
+pub fn read_bounded_file(_path: &Path, url: &str) -> Result<Vec<u8>, MapError> {
+    Err(MapError::InvalidInput(format!(
+        "local file reads are not supported on wasm32: `{url}`"
+    )))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -717,117 +559,10 @@ fn read_bounded_file_verified(
     Ok(buf)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn read_bounded_file(_path: &Path, url: &str) -> Result<Vec<u8>, MapError> {
-    Err(MapError::InvalidInput(format!(
-        "local file reads are not supported on wasm32: `{url}`"
-    )))
-}
-
-fn resolve_readable_file(url: &str, file_path: &str, sys: &System) -> Result<PathBuf, MapError> {
-    sys.readable_file(file_path).map_err(|err| match err.code() {
-        Some("ENOENT") => MapError::NotFound(err.message().to_owned()),
-        Some(code) if code == nsh_core::element::codes::ACCESS_DENIED || code == "EACCES" => {
-            MapError::AccessDenied {
-                permission: "fs",
-                resource: url.to_owned(),
-                message: err.message().to_owned(),
-            }
-        },
-        Some("EISDIR" | "EINVAL") => MapError::InvalidInput(err.message().to_owned()),
-        _ => MapError::TileFetch {
-            url: url.to_owned(),
-            message: err.message().to_owned(),
-        },
-    })
-}
-
-fn check_connection_policy(url: &str, refuse: Option<&RefuseConnections>) -> Result<(), MapError> {
-    if let Some(refuse_fn) = refuse {
-        let err = refuse_fn(url);
-        return Err(MapError::AccessDenied {
-            permission: "network",
-            resource: url.to_owned(),
-            message: err.message().to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Executes a pre-authorized tile fetch using `Send + Sync` capability state (`Arc<Access>`).
-pub fn fetch_authorized_tile(
-    url: &str,
-    access: Arc<Access>,
-    asset_base: Option<AssetBase>,
-    resolved_file: Option<PathBuf>,
-    timeout_ms: u64,
-) -> Result<(DecodedTile, Vec<u8>), MapError> {
-    fetch_authorized_tile_with_policy(url, access, None, asset_base, resolved_file, timeout_ms)
-}
-
-fn fetch_authorized_tile_with_policy(
-    url: &str,
-    access: Arc<Access>,
-    refuse_connections: Option<&RefuseConnections>,
-    asset_base: Option<AssetBase>,
-    resolved_file: Option<PathBuf>,
-    timeout_ms: u64,
-) -> Result<(DecodedTile, Vec<u8>), MapError> {
-    if let Some(resolved) = resolved_file {
-        let bytes = read_bounded_file(&resolved, url)?;
-        let tile = decode_tile_bytes(url, &bytes)?;
-        return Ok((tile, bytes));
-    }
-
-    if let Some(asset_rel) = url.strip_prefix("asset:/") {
-        let asset_path = strip_uri_query_fragment(url);
-        if !nsh_core::access::is_inside_assets(asset_path) {
-            return Err(MapError::AccessDenied {
-                permission: "fs",
-                resource: url.to_owned(),
-                message: format!("asset URI escapes bundled directory: {url}"),
-            });
-        }
-        let rel = asset_rel.trim_start_matches('/');
-        let file_rel = strip_uri_query_fragment(rel);
-        if let Some(base) = &asset_base {
-            match base {
-                AssetBase::Directory(dir) => {
-                    let bytes = read_contained_asset(dir, file_rel, url)?;
-                    let tile = decode_tile_bytes(url, &bytes)?;
-                    return Ok((tile, bytes));
-                },
-                AssetBase::Directories(dirs) => {
-                    for dir in dirs {
-                        match read_contained_asset(dir, file_rel, url) {
-                            Ok(bytes) => {
-                                let tile = decode_tile_bytes(url, &bytes)?;
-                                return Ok((tile, bytes));
-                            },
-                            Err(MapError::NotFound(_)) => continue,
-                            Err(err) => return Err(err),
-                        }
-                    }
-                    return Err(MapError::NotFound(format!("asset not found: {url}")));
-                },
-                AssetBase::Http(base_url) => {
-                    let resolved = format!("{}/{rel}", base_url.trim_end_matches('/'));
-                    return fetch_http_tile(&resolved, &access, refuse_connections, timeout_ms);
-                },
-            }
-        }
-        return Err(MapError::NotFound(format!("asset base unavailable for {url}")));
-    }
-
-    fetch_http_tile(url, &access, refuse_connections, timeout_ms)
-}
-
+/// Searches `dirs` in order for a contained relative asset path `rel`, verifying canonical root
+/// containment and bounded regular-file reads.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_contained_asset_from_dirs(
-    dirs: &[PathBuf],
-    rel: &str,
-    url: &str,
-) -> Result<Vec<u8>, MapError> {
+pub fn read_contained_asset_from_dirs(dirs: &[PathBuf], rel: &str, url: &str) -> Result<Vec<u8>, MapError> {
     for dir in dirs {
         match read_contained_asset(dir, rel, url) {
             Ok(bytes) => return Ok(bytes),
@@ -838,12 +573,9 @@ pub(crate) fn read_contained_asset_from_dirs(
     Err(MapError::NotFound(format!("asset not found: {url}")))
 }
 
+/// Returns an error on `wasm32` targets where local directory asset reads are unsupported.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn read_contained_asset_from_dirs(
-    _dirs: &[PathBuf],
-    _rel: &str,
-    url: &str,
-) -> Result<Vec<u8>, MapError> {
+pub fn read_contained_asset_from_dirs(_dirs: &[PathBuf], _rel: &str, url: &str) -> Result<Vec<u8>, MapError> {
     Err(MapError::InvalidInput(format!(
         "local directory asset reads are not supported on wasm32: `{url}`"
     )))
@@ -851,7 +583,7 @@ pub(crate) fn read_contained_asset_from_dirs(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_contained_asset_path(
-    base_dir: &std::path::Path,
+    base_dir: &Path,
     rel: &str,
     url: &str,
 ) -> Result<(PathBuf, PathBuf), MapError> {
@@ -890,25 +622,43 @@ fn resolve_contained_asset_path(
     Ok((canon_base, canon_candidate))
 }
 
+/// Reads a single asset relative to `base_dir`, enforcing canonical directory containment and
+/// [`MAX_TILE_BYTES`] streaming bounds.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_contained_asset(base_dir: &std::path::Path, rel: &str, url: &str) -> Result<Vec<u8>, MapError> {
+pub fn read_contained_asset(base_dir: &Path, rel: &str, url: &str) -> Result<Vec<u8>, MapError> {
     let (canon_base, canon_candidate) = resolve_contained_asset_path(base_dir, rel, url)?;
     read_bounded_file_verified(&canon_candidate, url, Some(&canon_base))
 }
 
+/// Returns an error on `wasm32` targets where local directory asset reads are unsupported.
 #[cfg(target_arch = "wasm32")]
-fn read_contained_asset(_base_dir: &std::path::Path, _rel: &str, url: &str) -> Result<Vec<u8>, MapError> {
+pub fn read_contained_asset(_base_dir: &Path, _rel: &str, url: &str) -> Result<Vec<u8>, MapError> {
     Err(MapError::InvalidInput(format!(
         "local directory asset reads are not supported on wasm32: `{url}`"
     )))
 }
 
+/// Fetches and decodes an HTTP(S) tile directly, enforcing redirect limits and [`MAX_TILE_BYTES`].
+pub fn fetch_http_tile(url: &str, timeout_ms: u64) -> Result<(DecodedTile, Vec<u8>), MapError> {
+    fetch_http_tile_with_policy(url, timeout_ms, |candidate| {
+        let parsed = url::Url::parse(candidate)
+            .map_err(|err| MapError::InvalidInput(format!("invalid HTTP tile URL `{candidate}`: {err}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(MapError::InvalidInput(format!(
+                "unsupported HTTP tile URL scheme in `{candidate}`"
+            )));
+        }
+        Ok(parsed.into())
+    })
+}
+
+/// Fetches and decodes an HTTP(S) tile with bounded redirects and payload limits, calling
+/// `authorize` before the initial request and every redirect hop to validate and normalize the URL.
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_http_tile(
+pub fn fetch_http_tile_with_policy(
     initial_url: &str,
-    access: &Access,
-    refuse_connections: Option<&RefuseConnections>,
     timeout_ms: u64,
+    authorize: impl Fn(&str) -> Result<String, MapError>,
 ) -> Result<(DecodedTile, Vec<u8>), MapError> {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_millis(timeout_ms.max(1))))
@@ -919,16 +669,7 @@ fn fetch_http_tile(
 
     let mut current_url = initial_url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
-        let normalized = access
-            .http_url("GET", &current_url)
-            .ok_or_else(|| MapError::AccessDenied {
-                permission: "network",
-                resource: current_url.clone(),
-                message: format!("network capability does not allow GET {current_url}"),
-            })?
-            .into_owned();
-        check_connection_policy(&normalized, refuse_connections)?;
-        current_url = normalized;
+        current_url = authorize(&current_url)?;
         let mut resp = agent
             .get(&current_url)
             .call()
@@ -972,6 +713,19 @@ fn fetch_http_tile(
     })
 }
 
+/// Returns an error on `wasm32` targets where synchronous HTTP tile fetches are unsupported.
+#[cfg(target_arch = "wasm32")]
+pub fn fetch_http_tile_with_policy(
+    initial_url: &str,
+    _timeout_ms: u64,
+    _authorize: impl Fn(&str) -> Result<String, MapError>,
+) -> Result<(DecodedTile, Vec<u8>), MapError> {
+    Err(MapError::TileFetch {
+        url: initial_url.to_owned(),
+        message: "synchronous HTTP tile snapshots are not supported on wasm32; use MapView".to_owned(),
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve_redirect_url(base: &str, location: &str) -> Result<String, MapError> {
     let base_url = url::Url::parse(base).map_err(|err| MapError::TileFetch {
@@ -989,19 +743,6 @@ fn resolve_redirect_url(base: &str, location: &str) -> Result<String, MapError> 
         });
     }
     Ok(resolved.into())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn fetch_http_tile(
-    initial_url: &str,
-    _access: &Access,
-    _refuse_connections: Option<&RefuseConnections>,
-    _timeout_ms: u64,
-) -> Result<(DecodedTile, Vec<u8>), MapError> {
-    Err(MapError::TileFetch {
-        url: initial_url.to_owned(),
-        message: "synchronous HTTP tile snapshots are not supported on wasm32; use MapView".to_owned(),
-    })
 }
 
 /// Decodes PNG bytes into a validated straight-RGBA8 [`DecodedTile`].

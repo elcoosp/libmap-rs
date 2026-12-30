@@ -139,10 +139,10 @@ pub fn composite_map_rgba(
     Ok(pixels)
 }
 
-/// Composites a raster frame for `<MapView>`, isolating per-overlay rendering failures
+/// Composites a raster frame while isolating per-overlay rendering failures
 /// (such as stroke segment budget errors) so tiles and healthy overlays remain visible.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn composite_map_rgba_isolated(
+pub fn composite_map_rgba_isolated(
     viewport: ViewportSize,
     camera: MapCamera,
     tiles: &[(TilePlacement, DecodedTile)],

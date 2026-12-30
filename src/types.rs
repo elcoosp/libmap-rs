@@ -1,13 +1,14 @@
-//! Public map data types shared across Rust, TSX, and native adapters.
+//! Public map data types shared across pure-Rust callers, TSX bindings, and native adapters.
 
-use nsh_core::element::{JsObject, PropEnum};
+#[cfg(feature = "nsh")]
 use nsh_core::geometry::{Point, Points};
 use serde::{Deserialize, Serialize};
 
 use crate::error::MapError;
 
 /// A geographic coordinate in WGS 84 decimal degrees.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsObject)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "nsh", derive(nsh_core::element::JsObject))]
 pub struct LngLat {
     /// Longitude in degrees (`-180.0..=180.0`).
     pub lng: f64,
@@ -23,7 +24,8 @@ impl LngLat {
 }
 
 /// A 2D screen-space coordinate in logical points relative to the map viewport's top-left corner.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsObject)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "nsh", derive(nsh_core::element::JsObject))]
 pub struct ScreenPoint {
     /// Horizontal offset in points from the viewport's left edge.
     pub x: f64,
@@ -38,11 +40,13 @@ impl ScreenPoint {
     }
 
     /// Converts this screen coordinate to an NSH [`Point<Points>`].
+    #[cfg(feature = "nsh")]
     pub fn to_points(self) -> Point<Points> {
         Point::new(Points(self.x as f32), Points(self.y as f32))
     }
 }
 
+#[cfg(feature = "nsh")]
 impl From<Point<Points>> for ScreenPoint {
     fn from(pt: Point<Points>) -> Self {
         Self {
@@ -52,14 +56,16 @@ impl From<Point<Points>> for ScreenPoint {
     }
 }
 
+#[cfg(feature = "nsh")]
 impl From<ScreenPoint> for Point<Points> {
     fn from(pt: ScreenPoint) -> Self {
         pt.to_points()
     }
 }
 
-/// Camera viewport state for [`MapView`](crate::MapView).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsObject)]
+/// Camera viewport state for map projection and rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "nsh", derive(nsh_core::element::JsObject))]
 pub struct MapCamera {
     /// Geographic center of the viewport.
     pub center: LngLat,
@@ -82,10 +88,12 @@ impl Default for MapCamera {
     }
 }
 
+#[cfg(feature = "nsh")]
 nsh_core::static_reactive!(MapCamera: MapCamera);
 
 /// A point marker overlay rendered on the map.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsObject)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "nsh", derive(nsh_core::element::JsObject))]
 pub struct MapMarker {
     /// Stable marker identifier emitted in `MarkerPress` events.
     pub id: String,
@@ -98,7 +106,8 @@ pub struct MapMarker {
 }
 
 /// A polyline overlay rendered on the map.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsObject)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "nsh", derive(nsh_core::element::JsObject))]
 pub struct MapPolyline {
     /// Polyline identifier.
     pub id: String,
@@ -110,14 +119,15 @@ pub struct MapPolyline {
     pub width: Option<f32>,
 }
 
-/// Rendering backend selected by [`MapView`](crate::MapView).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
+/// Rendering backend selected by map views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "nsh", derive(nsh_core::element::PropEnum))]
 #[serde(rename_all = "camelCase")]
 pub enum MapRenderMode {
     /// Pure-Rust Web Mercator tile + GeoJSON + marker/polyline RGBA compositor.
     #[default]
     Raster,
-    /// Host-registered native view (`nsh-map.mapview`) via `crates/*` adapters.
+    /// Host-registered native view (`nsh-map.mapview`) via platform adapters.
     Native,
 }
 
@@ -139,7 +149,8 @@ pub const MAX_STROKE_WIDTH_PX: f32 = 256.0;
 /// Maximum permitted point radius in logical pixels for GeoJSON point overlays.
 pub const MAX_POINT_RADIUS_PX: f32 = 256.0;
 
-pub(crate) fn validate_stroke_width(width: f32) -> Result<f32, MapError> {
+/// Validates that `width` is finite and within `(0, MAX_STROKE_WIDTH_PX]`.
+pub fn validate_stroke_width(width: f32) -> Result<f32, MapError> {
     if !width.is_finite() || width <= 0.0 || width > MAX_STROKE_WIDTH_PX {
         return Err(MapError::InvalidInput(format!(
             "stroke width must be finite in (0, {MAX_STROKE_WIDTH_PX}], got {width}"
@@ -148,7 +159,8 @@ pub(crate) fn validate_stroke_width(width: f32) -> Result<f32, MapError> {
     Ok(width)
 }
 
-pub(crate) fn validate_point_radius(radius: f32) -> Result<f32, MapError> {
+/// Validates that `radius` is finite and within `(0, MAX_POINT_RADIUS_PX]`.
+pub fn validate_point_radius(radius: f32) -> Result<f32, MapError> {
     if !radius.is_finite() || radius <= 0.0 || radius > MAX_POINT_RADIUS_PX {
         return Err(MapError::InvalidInput(format!(
             "point radius must be finite in (0, {MAX_POINT_RADIUS_PX}], got {radius}"
@@ -217,7 +229,17 @@ pub fn parse_css_color(input: &str) -> Result<[u8; 4], MapError> {
     if trimmed.is_empty() {
         return Err(MapError::InvalidInput(format!("unsupported color literal `{input}`")));
     }
-    nsh_core::Color::parse(trimmed)
-        .map(|color| color.0.to_be_bytes())
-        .ok_or_else(|| MapError::InvalidInput(format!("unsupported color literal `{input}`")))
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "grey" => "gray",
+        "darkgrey" => "darkgray",
+        "darkslategrey" => "darkslategray",
+        "dimgrey" => "dimgray",
+        "lightgrey" => "lightgray",
+        "lightslategrey" => "lightslategray",
+        "slategrey" => "slategray",
+        _ => trimmed,
+    };
+    color::parse_color(normalized)
+        .map(|parsed| parsed.to_alpha_color::<color::Srgb>().to_rgba8().to_u8_array())
+        .map_err(|_| MapError::InvalidInput(format!("unsupported color literal `{input}`")))
 }

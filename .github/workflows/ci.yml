@@ -43,8 +43,11 @@ jobs:
 
       - name: Check docs and package
         run: |
-          cargo doc --no-deps
-          cargo package --list
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+          cargo package -p libmap-rs --list | tee /tmp/libmap-rs-pkg.list
+          grep -qx 'LICENSE-APACHE' /tmp/libmap-rs-pkg.list
+          cargo package -p nsh-map --list | tee /tmp/nsh-map-pkg.list
+          grep -qx 'LICENSE-APACHE' /tmp/nsh-map-pkg.list
           for sub in crates/linux crates/apple crates/windows crates/gpui; do cargo package --list --manifest-path "$sub/Cargo.toml"; done
 
   test:
@@ -63,12 +66,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
+        shell: bash
         run: |
-          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p libmap-rs --no-default-features --all-targets -- -D warnings
 
-      - name: Run tests
+      - name: Run tests (workspace, standalone core, and headless TSX example E2E)
+        shell: bash
         run: |
-          cargo test --locked
+          cargo test --locked --workspace
+          cargo test --locked -p libmap-rs --no-default-features
 
   wasm-check:
     name: check (wasm32-unknown-unknown)
@@ -87,7 +94,9 @@ jobs:
           key: wasm32-unknown-unknown
 
       - name: Check wasm32 target
-        run: cargo check --locked --all-targets --target wasm32-unknown-unknown
+        run: |
+          cargo check --locked --workspace --all-targets --target wasm32-unknown-unknown
+          cargo check --locked -p libmap-rs --no-default-features --all-targets --target wasm32-unknown-unknown
 
   linux-adapter:
     name: adapter (linux)
