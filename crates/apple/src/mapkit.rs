@@ -19,7 +19,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSColor, NSView};
 use objc2_core_location::CLLocationCoordinate2D;
-use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSString};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSSize, NSString};
 use objc2_map_kit::{
     MKAnnotation, MKAnnotationView, MKCoordinateRegion, MKCoordinateSpan, MKMapType, MKMapView,
     MKMapViewDelegate, MKMarkerAnnotationView, MKOverlay, MKOverlayRenderer, MKPointAnnotation, MKPolyline,
@@ -29,10 +29,11 @@ use objc2_map_kit::{
 use crate::platform::{ComponentContext, NativeComponent};
 
 const AUTORESIZING_FLEXIBLE: usize = 2 | 16;
+const DEFAULT_MARKER_SIZE_PX: f64 = 18.0;
 
 /// Pure conversions between `nsh-map` types and MapKit inputs.
 pub mod convert {
-    use super::MapMarker;
+    use super::{DEFAULT_MARKER_SIZE_PX, MapMarker};
     use nsh_map::MapError;
 
     /// Latitude/longitude span (degrees) covering a Web Mercator viewport of `width` x
@@ -57,6 +58,12 @@ pub mod convert {
         let z_lng = (360.0 / (lng / width.max(1.0) * 256.0)).log2();
         let z_lat = (360.0 / (lat / (height.max(1.0) * cos) * 256.0)).log2();
         z_lng.min(z_lat).clamp(0.0, 22.0)
+    }
+
+    /// Outer diameter in logical points for a marker (`18` when unset or invalid).
+    pub fn marker_size(size: Option<f32>) -> f64 {
+        size.filter(|s| s.is_finite() && *s > 0.0)
+            .map_or(DEFAULT_MARKER_SIZE_PX, f64::from)
     }
 
     /// Parses a marker's CSS colour literal into straight RGBA8, defaulting to the
@@ -296,6 +303,11 @@ impl MapKitState {
                 if let Ok(rgba) = convert::marker_rgba(&marker) {
                     view.setMarkerTintColor(Some(&rgba_color(rgba)));
                 }
+                let size = convert::marker_size(marker.size);
+                if (size - DEFAULT_MARKER_SIZE_PX).abs() > 1e-6 {
+                    let scale = size / DEFAULT_MARKER_SIZE_PX;
+                    view.setFrameSize(NSSize::new(28.0 * scale, 28.0 * scale));
+                }
                 view.setCanShowCallout(true);
             }
             view.setAnnotation(Some(annotation));
@@ -530,15 +542,16 @@ impl NativeComponent for MapKitMapView {
 
 #[cfg(test)]
 mod tests {
-    use super::convert::{marker_rgba, span_for_camera, zoom_for_span};
+    use super::convert::{marker_rgba, marker_size, span_for_camera, zoom_for_span};
     use nsh_map::{LngLat, MapMarker};
 
-    fn marker(color: Option<&str>) -> MapMarker {
+    fn marker(color: Option<&str>, size: Option<f32>) -> MapMarker {
         MapMarker {
             id: "m".to_owned(),
             position: LngLat::new(2.35, 46.61),
             title: None,
             color: color.map(str::to_owned),
+            size,
         }
     }
 
@@ -563,9 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn marker_color_defaults_and_overrides() {
-        assert_eq!(marker_rgba(&marker(None)).expect("default"), [239, 68, 68, 255]);
-        assert_eq!(marker_rgba(&marker(Some("#E74C3C"))).expect("hex"), [231, 76, 60, 255]);
-        assert!(marker_rgba(&marker(Some("notacolor"))).is_err());
+    fn marker_color_and_size_defaults_and_overrides() {
+        assert_eq!(marker_rgba(&marker(None, None)).expect("default"), [239, 68, 68, 255]);
+        assert_eq!(marker_rgba(&marker(Some("#E74C3C"), None)).expect("hex"), [231, 76, 60, 255]);
+        assert!(marker_rgba(&marker(Some("notacolor"), None)).is_err());
+        assert_eq!(marker_size(None), 18.0);
+        assert_eq!(marker_size(Some(16.0)), 16.0);
+        assert_eq!(marker_size(Some(-2.0)), 18.0);
+        assert_eq!(marker_size(Some(f32::NAN)), 18.0);
     }
 }
