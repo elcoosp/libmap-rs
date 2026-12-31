@@ -256,6 +256,7 @@ mod native_e2e {
             position: LngLat::new(0.0, 0.0),
             title: Some("Origin".to_owned()),
             color: Some("#ef4444".to_owned()),
+            size: None,
         }];
         let polylines = vec![MapPolyline {
             id: "line".to_owned(),
@@ -397,6 +398,31 @@ mod native_e2e {
                         .child(text("FlyTo")),
                 )
                 .child(
+                    view()
+                        .px_3()
+                        .py_2()
+                        .on_press(move || {
+                            if let Some(api) = map_ref.api::<MapViewApi>() {
+                                api.fit_bounds(
+                                    vec![LngLat::new(0.0, 0.0), LngLat::new(10.0, 10.0)],
+                                    Some(20.0),
+                                );
+                            }
+                        })
+                        .child(text("FitAll")),
+                )
+                .child(
+                    view()
+                        .px_3()
+                        .py_2()
+                        .on_press(move || {
+                            if let Some(api) = map_ref.api::<MapViewApi>() {
+                                api.center_on(LngLat::new(2.0, 46.0), Some(8.0));
+                            }
+                        })
+                        .child(text("CenterOn")),
+                )
+                .child(
                     map_view()
                         .component_ref(&map_ref)
                         .test_id("test-map")
@@ -449,6 +475,26 @@ mod native_e2e {
             .expect("press center of MapView");
         app.wait_for("press=10.0,20.0")
             .expect("MapPress event at viewport center should match camera center");
+    }
+
+    #[test]
+    fn headless_map_view_e2e_fit_bounds_and_center_on() {
+        let server = LocalTileServer::start([32, 96, 180, 255]);
+        *HEADLESS_TILE_TEMPLATE.lock().expect("lock tile template") = Some(server.url_template());
+
+        let mut cfg = EngineConfig::new(nsh_testing::windowed_root::<TestMapApp>());
+        cfg.network = Some(Arc::new(nsh_testing::UreqNetwork::new()));
+        let mut app = nsh_testing::Headless::start(cfg).expect("start headless map app");
+
+        app.wait_for("init").expect("initial render");
+
+        app.press("FitAll").expect("press FitAll button");
+        app.wait_for("region=5.0,5.0,4.8")
+            .expect("fit_bounds should frame the two points inside the padded viewport");
+
+        app.press("CenterOn").expect("press CenterOn button");
+        app.wait_for("region=2.0,46.0,8.0")
+            .expect("center_on should center and raise the zoom to min_zoom");
     }
 
     #[test]
@@ -1026,12 +1072,14 @@ mod native_e2e {
                 position: LngLat::new(0.0, 0.0),
                 title: None,
                 color: Some(named.to_owned()),
+                size: None,
             }];
             let m_hex = vec![MapMarker {
                 id: "m".to_owned(),
                 position: LngLat::new(0.0, 0.0),
                 title: None,
                 color: Some(hex.to_owned()),
+                size: None,
             }];
             let l_named = vec![MapPolyline {
                 id: "l".to_owned(),
@@ -2813,6 +2861,7 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                             position: LngLat::new(0.0, 0.0),
                             title: Some("Center".to_owned()),
                             color: None,
+                            size: None,
                         }])
                         .render_width(rw)
                         .render_height(rh)
@@ -3293,18 +3342,21 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                                 position: LngLat::new(0.0, 0.0),
                                 title: None,
                                 color: Some("lime".to_owned()),
+                                size: None,
                             },
                             MapMarker {
                                 id: "bad-color".to_owned(),
                                 position: LngLat::new(20.0, 0.0),
                                 title: None,
                                 color: Some("not-a-valid-css-color".to_owned()),
+                                size: None,
                             },
                             MapMarker {
                                 id: "bad-nan".to_owned(),
                                 position: LngLat::new(f64::NAN, 0.0),
                                 title: None,
                                 color: Some("#ff0000".to_owned()),
+                                size: None,
                             },
                         ])
                         .polylines(vec![MapPolyline {
@@ -3362,12 +3414,14 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                 position: LngLat::new(0.0, 0.0),
                 title: None,
                 color: Some(named.to_owned()),
+                size: None,
             }];
             let m_hex = vec![MapMarker {
                 id: "m".to_owned(),
                 position: LngLat::new(0.0, 0.0),
                 title: None,
                 color: Some(hex.to_owned()),
+                size: None,
             }];
             let a =
                 composite_map_rgba(vp, cam, &[], None, &[], &m_named, [0, 0, 0, 255], [0, 0, 0, 0]).unwrap();
@@ -3691,18 +3745,21 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                                 position: LngLat::new(0.0, 0.0),
                                 title: None,
                                 color: Some("#00ff00".to_owned()),
+                                size: None,
                             },
                             MapMarker {
                                 id: "bad-native-color".to_owned(),
                                 position: LngLat::new(10.0, 0.0),
                                 title: None,
                                 color: Some("not-a-color".to_owned()),
+                                size: None,
                             },
                             MapMarker {
                                 id: "bad-native-nan".to_owned(),
                                 position: LngLat::new(f64::NAN, 0.0),
                                 title: None,
                                 color: Some("#ff0000".to_owned()),
+                                size: None,
                             },
                         ])
                         .polylines(vec![MapPolyline {
@@ -4555,6 +4612,7 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                             position: LngLat::new(-60.0, 0.0),
                             title: None,
                             color: Some("#ffff00".to_owned()),
+                            size: None,
                         }])
                         .mode(mode)
                         .render_width(Some(256))
@@ -4730,6 +4788,7 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                             position: LngLat::new(0.0, 0.0),
                             title: None,
                             color: Some("#00ff00".to_owned()),
+                            size: None,
                         }])
                         .render_width(Some(768))
                         .render_height(Some(256))
@@ -4760,6 +4819,7 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
             position: LngLat::new(0.0, 0.0),
             title: None,
             color: Some("#00ff00".to_owned()),
+            size: None,
         };
         let rgba_markers = Map::render_snapshot_rgba(
             cam,
@@ -6072,6 +6132,7 @@ assert(greenFillOp && greenFillOp.alpha === 1, `explicit string fill must take p
                             position: LngLat::new(0.0, 40.0),
                             title: None,
                             color: Some("#00ff00".to_owned()),
+                            size: None,
                         }])
                         .mode(MapRenderMode::Raster)
                         .render_width(Some(4096))
@@ -8100,6 +8161,7 @@ mod portable_raster_e2e {
             position: LngLat::new(0.0, 0.0),
             title: None,
             color: Some("#ff0000".to_owned()),
+            size: None,
         }];
         let lines = vec![MapPolyline {
             id: "edge".to_owned(),
