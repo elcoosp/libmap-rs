@@ -143,6 +143,8 @@ pub enum MapRenderMode {
     Native,
     /// Apple `MKMapView` host (`nsh-map.mapkit`, macOS) with native annotations, polylines,
     /// and an `MKTileOverlay` for the tile URL template.
+    #[cfg_attr(feature = "nsh", prop(rename = "mapkit"))]
+    #[serde(rename = "mapkit")]
     MapKit,
 }
 
