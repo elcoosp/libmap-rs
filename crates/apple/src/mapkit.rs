@@ -32,8 +32,9 @@ const AUTORESIZING_FLEXIBLE: usize = 2 | 16;
 
 /// Pure conversions between `nsh-map` types and MapKit inputs.
 pub mod convert {
-    use super::MapMarker;
     use nsh_map::MapError;
+
+    use super::MapMarker;
 
     /// Latitude/longitude span (degrees) covering a Web Mercator viewport of `width` x
     /// `height` points at `zoom`, centered on `center_lat`.
@@ -171,7 +172,9 @@ impl MapKitState {
                 latitude: marker.position.lat,
                 longitude: marker.position.lng,
             };
-            let existing = annotations.get(&marker.id).map(|(annotation, current)| (annotation.clone(), current.clone()));
+            let existing = annotations
+                .get(&marker.id)
+                .map(|(annotation, current)| (annotation.clone(), current.clone()));
             match existing {
                 Some((annotation, current)) => {
                     if current != marker {
@@ -270,7 +273,8 @@ impl MapKitState {
                 let url_template = NSString::from_str(&template);
                 // SAFETY: MKTileOverlay is created and added on the main thread.
                 let overlay = unsafe {
-                    let overlay = MKTileOverlay::initWithURLTemplate(MKTileOverlay::alloc(), Some(&url_template));
+                    let overlay =
+                        MKTileOverlay::initWithURLTemplate(MKTileOverlay::alloc(), Some(&url_template));
                     overlay.setCanReplaceMapContent(true);
                     map.addOverlay(ProtocolObject::from_ref(&*overlay));
                     overlay
@@ -287,7 +291,10 @@ impl MapKitState {
         }
     }
 
-    fn annotation_view(&self, annotation: &ProtocolObject<dyn MKAnnotation>) -> Option<Retained<MKAnnotationView>> {
+    fn annotation_view(
+        &self,
+        annotation: &ProtocolObject<dyn MKAnnotation>,
+    ) -> Option<Retained<MKAnnotationView>> {
         let mtm = MainThreadMarker::new()?;
         // SAFETY: marker views and their configuration belong to the main thread.
         let view = unsafe {
@@ -329,7 +336,8 @@ impl MapKitState {
             && object_ptr(&**tile) == ptr
         {
             // SAFETY: `tile` is the MKTileOverlay backing this overlay.
-            let renderer = unsafe { MKTileOverlayRenderer::initWithTileOverlay(MKTileOverlayRenderer::alloc(), tile) };
+            let renderer =
+                unsafe { MKTileOverlayRenderer::initWithTileOverlay(MKTileOverlayRenderer::alloc(), tile) };
             return Retained::into_super(renderer);
         }
         if let Some((rgba, width)) = self.polyline_styles.borrow().get(&ptr).copied()
@@ -530,8 +538,9 @@ impl NativeComponent for MapKitMapView {
 
 #[cfg(test)]
 mod tests {
-    use super::convert::{marker_rgba, span_for_camera, zoom_for_span};
     use nsh_map::{LngLat, MapMarker};
+
+    use super::convert::{marker_rgba, span_for_camera, zoom_for_span};
 
     fn marker(color: Option<&str>) -> MapMarker {
         MapMarker {
