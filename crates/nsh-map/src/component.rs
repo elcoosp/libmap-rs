@@ -43,6 +43,8 @@ use crate::types::{
 
 /// Native component identifier registered by `crates/{linux,apple,windows,gpui}` adapters.
 pub const COMPONENT_NAME: &str = "nsh-map.mapview";
+/// Native component identifier for the Apple MapKit host (`crates/apple` `mapkit.rs`).
+pub const MAPKIT_COMPONENT_NAME: &str = "nsh-map.mapkit";
 /// Native event emitted when the camera region changes.
 pub const REGION_CHANGE_EVENT: &str = "regionChange";
 /// Native event emitted when a marker is pressed.
@@ -966,7 +968,12 @@ pub fn MapView(props: MapViewProps, cx: Scope<MapViewEvent>) -> impl IntoElement
     let native_geojson_raw = Rc::clone(&validated_geojson_raw);
     let native_camera_ack = Rc::clone(&camera_ack);
     let native_event_ack = Rc::clone(&camera_ack);
-    let native_el = native(COMPONENT_NAME)
+    let native_component_name = if mode_prop.get_untracked() == MapRenderMode::MapKit {
+        MAPKIT_COMPONENT_NAME
+    } else {
+        COMPONENT_NAME
+    };
+    let native_el = native(native_component_name)
         .size_full()
         .label("Interactive Map")
         .prop("hostManagedTiles", JsonValue::Bool(true))
@@ -1155,7 +1162,7 @@ pub fn MapView(props: MapViewProps, cx: Scope<MapViewEvent>) -> impl IntoElement
             }
         })
         .child(dynamic(move || {
-            if mode_prop.get() == MapRenderMode::Native {
+            if matches!(mode_prop.get(), MapRenderMode::Native | MapRenderMode::MapKit) {
                 native_el.clone().into_element()
             } else if interactive_prop.get() {
                 interactive_raster_el.clone().into_element()

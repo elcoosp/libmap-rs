@@ -9,8 +9,9 @@ pub mod tiles;
 use std::collections::HashMap;
 
 pub use component::{
-    COMPONENT_NAME, MAP_PRESS_EVENT, MARKER_PRESS_EVENT, MapView, MapViewApi, MapViewEvent, MapViewProps,
-    NativeMapView, REGION_CHANGE_EVENT, TILE_ERROR_EVENT, map_view, native_map_view,
+    COMPONENT_NAME, MAP_PRESS_EVENT, MAPKIT_COMPONENT_NAME, MARKER_PRESS_EVENT, MapView, MapViewApi,
+    MapViewEvent, MapViewProps, NativeMapView, REGION_CHANGE_EVENT, TILE_ERROR_EVENT, map_view,
+    native_map_view,
 };
 pub use libmap_rs::{
     DEFAULT_BACKGROUND_RGBA, DEFAULT_GRID_RGBA, DEFAULT_MARKER_RGBA, DEFAULT_POLYLINE_RGBA,
