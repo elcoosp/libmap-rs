@@ -30,7 +30,8 @@ use crate::compositor::{
 };
 use crate::geojson::GeoJsonDocument;
 use crate::projection::{
-    clamp_lat, clamp_zoom, lng_lat_to_screen, pan_center, screen_to_lng_lat, visible_tiles, wrap_lng,
+    MAPKIT_MAX_ZOOM, MAX_ZOOM, clamp_lat, clamp_zoom, lng_lat_to_screen, pan_center, screen_to_lng_lat,
+    visible_tiles, wrap_lng,
 };
 use crate::tiles::{
     AuthorizedTileTarget, DecodedTile, MAX_TILE_BYTES, TileCache, authorize_component_tile,
@@ -129,14 +130,20 @@ pub struct MapViewApi {
     camera_ack: Rc<Cell<Option<u64>>>,
     camera_sync_rev: Signal<u64>,
     viewport: Signal<ViewportSize>,
+    max_zoom: Rc<Cell<f64>>,
     scope: Scope<MapViewEvent>,
 }
 
 #[methods]
 impl MapViewApi {
+    /// Maximum zoom level the active map host accepts (`MAPKIT_MAX_ZOOM` in `mode="mapkit"`).
+    pub fn max_zoom(&self) -> f64 {
+        self.max_zoom.get()
+    }
+
     /// Moves the map camera to `camera` and emits `RegionChange`.
     pub fn fly_to(&self, camera: MapCamera) {
-        let normalized = normalize_camera(camera);
+        let normalized = clamp_camera_to_host(camera, self.max_zoom.get());
         self.camera_ack.set(None);
         if self.preview_camera.get_untracked().is_some() {
             self.preview_camera.set(None);
@@ -150,7 +157,7 @@ impl MapViewApi {
     pub fn set_zoom(&self, zoom: f64) {
         let mut cam = self.camera.get_untracked();
         if zoom.is_finite() {
-            cam.zoom = zoom.clamp(0.0, 22.0);
+            cam.zoom = zoom.clamp(0.0, self.max_zoom.get());
         }
         self.camera_ack.set(None);
         if self.preview_camera.get_untracked().is_some() {
@@ -174,6 +181,22 @@ impl MapViewApi {
         let vp = self.viewport.get_untracked();
         lng_lat_to_screen(pos, cam.center, cam.zoom, vp).unwrap_or_default()
     }
+}
+
+fn host_max_zoom(mode: MapRenderMode) -> f64 {
+    if mode == MapRenderMode::MapKit {
+        MAPKIT_MAX_ZOOM
+    } else {
+        MAX_ZOOM
+    }
+}
+
+fn clamp_camera_to_host(camera: MapCamera, max_zoom: f64) -> MapCamera {
+    let mut normalized = normalize_camera(camera);
+    if normalized.zoom > max_zoom {
+        normalized.zoom = max_zoom;
+    }
+    normalized
 }
 
 fn normalize_camera(camera: MapCamera) -> MapCamera {
@@ -208,6 +231,13 @@ struct InflightEntry {
 struct HostTilePipeline {
     cache: Rc<RefCell<TileCache>>,
     tile_revision: Signal<u64>,
+}
+
+fn viewport_json(viewport: ViewportSize) -> JsonValue {
+    let mut map = serde_json::Map::new();
+    map.insert("width".to_owned(), JsonValue::from(f64::from(viewport.width)));
+    map.insert("height".to_owned(), JsonValue::from(f64::from(viewport.height)));
+    JsonValue::Object(map)
 }
 
 fn serialize_camera_with_ack(camera: MapCamera, ack_seq: Option<u64>, ext_rev: u64) -> JsonValue {
@@ -749,12 +779,16 @@ fn build_component_system() -> System {
 /// Interactive tile, GeoJSON, marker, and polyline map component.
 #[component(methods = MapViewApi)]
 pub fn MapView(props: MapViewProps, cx: Scope<MapViewEvent>) -> impl IntoElement {
-    let initial_cam = normalize_camera(MapCamera {
-        center: props.center.get_untracked(),
-        zoom: props.zoom.get_untracked(),
-        bearing: None,
-        pitch: None,
-    });
+    let max_zoom: Rc<Cell<f64>> = Rc::new(Cell::new(host_max_zoom(props.mode.get_untracked())));
+    let initial_cam = clamp_camera_to_host(
+        MapCamera {
+            center: props.center.get_untracked(),
+            zoom: props.zoom.get_untracked(),
+            bearing: None,
+            pitch: None,
+        },
+        max_zoom.get(),
+    );
     let default_vp = ViewportSize {
         width: DEFAULT_VIEWPORT_WIDTH,
         height: DEFAULT_VIEWPORT_HEIGHT,
@@ -807,8 +841,17 @@ pub fn MapView(props: MapViewProps, cx: Scope<MapViewEvent>) -> impl IntoElement
         camera_ack: Rc::clone(&camera_ack),
         camera_sync_rev,
         viewport,
+        max_zoom: Rc::clone(&max_zoom),
         scope: cx,
     });
+
+    {
+        let max_zoom = Rc::clone(&max_zoom);
+        let mode_prop = props.mode;
+        effect(move || {
+            max_zoom.set(host_max_zoom(mode_prop.get()));
+        });
+    }
 
     // Keep camera synchronized when external `center` / `zoom` props change,
     // merging only the field(s) whose prop value actually changed.
@@ -1014,6 +1057,7 @@ pub fn MapView(props: MapViewProps, cx: Scope<MapViewEvent>) -> impl IntoElement
             }
         })
         .prop("interactive", move || JsonValue::Bool(interactive_prop.get()))
+        .prop("viewport", move || viewport_json(viewport.get()))
         .on_native_event(move |event: &NativeEvent| {
             decode_native_event(event, camera, preview_camera, &native_event_ack, camera_sync_rev, cx);
         });
@@ -1332,6 +1376,7 @@ pub fn native_map_view() -> NativeMapView {
             Some(url) => JsonValue::String(url),
             None => JsonValue::Null,
         })
+        .prop("viewport", move || viewport_json(viewport.get()))
         .prop("tileData", move || {
             let _rev = tile_revision.get();
             let effective_cam = preview_camera.get().unwrap_or_else(|| camera.get());

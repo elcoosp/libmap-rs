@@ -13,7 +13,10 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use nsh_core::JsonValue;
-use nsh_map::{LngLat, MARKER_PRESS_EVENT, MapCamera, MapMarker, MapPolyline, REGION_CHANGE_EVENT};
+use nsh_map::{
+    LngLat, MAPKIT_MAX_ZOOM, MARKER_PRESS_EVENT, MapCamera, MapMarker, MapPolyline, REGION_CHANGE_EVENT,
+    clamp_lat, clamp_zoom, wrap_lng,
+};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -89,11 +92,18 @@ struct MapKitState {
     tile_overlay: RefCell<Option<Retained<MKTileOverlay>>>,
     tile_template: RefCell<Option<String>>,
     last_camera: RefCell<Option<MapCamera>>,
-    viewport: Cell<(f64, f64)>,
+    viewport: Cell<Option<(f64, f64)>>,
 }
 
 fn object_ptr<T: ?Sized>(object: &T) -> usize {
     (object as *const T).cast::<()>() as usize
+}
+
+/// Whether two cameras are the same within the precision MapKit round-trips through a region.
+fn camera_matches(left: &MapCamera, right: &MapCamera) -> bool {
+    (left.zoom - right.zoom).abs() < 1e-6
+        && (left.center.lng - right.center.lng).abs() < 1e-9
+        && (left.center.lat - right.center.lat).abs() < 1e-9
 }
 
 impl MapKitState {
@@ -105,15 +115,63 @@ impl MapKitState {
             .map(|(_, marker)| marker.clone())
     }
 
-    fn apply_camera(&self, map: &MKMapView, camera: MapCamera) {
-        let mut last = self.last_camera.borrow_mut();
-        if last.as_ref() == Some(&camera) {
+    /// View size used to translate between Web Mercator zoom and a MapKit region span.
+    ///
+    /// Prefers the measured viewport sent by the TSX component and falls back to the map's own
+    /// bounds when the host has not reported a viewport yet.
+    fn viewport(&self, map: &MKMapView) -> (f64, f64) {
+        if let Some(viewport) = self.viewport.get() {
+            return viewport;
+        }
+        let bounds = map.bounds();
+        let width = bounds.size.width;
+        let height = bounds.size.height;
+        if width > 1.0 && height > 1.0 {
+            (width, height)
+        } else {
+            (512.0, 384.0)
+        }
+    }
+
+    /// The camera MapKit actually reports for the map view's current region.
+    fn accepted_camera(&self, map: &MKMapView) -> MapCamera {
+        // SAFETY: valid MKMapView region accessor call on the main thread.
+        let region = unsafe { map.region() };
+        let (width, height) = self.viewport(map);
+        let zoom = convert::zoom_for_span(
+            region.center.latitude,
+            region.span.latitudeDelta,
+            region.span.longitudeDelta,
+            width,
+            height,
+        );
+        MapCamera {
+            center: LngLat::new(
+                wrap_lng(region.center.longitude).unwrap_or(0.0),
+                clamp_lat(region.center.latitude).unwrap_or(0.0),
+            ),
+            zoom: clamp_zoom(zoom).unwrap_or(2.0),
+            bearing: None,
+            pitch: None,
+        }
+    }
+
+    fn emit_camera(&self, camera: MapCamera) {
+        if !self.alive.get() {
             return;
         }
-        *last = Some(camera);
-        drop(last);
-        let (width, height) = self.viewport.get();
-        let (lat_span, lng_span) = convert::span_for_camera(camera.center.lat, camera.zoom, width, height);
+        if let Ok(value) = serde_json::to_value(camera) {
+            self.context.emit(REGION_CHANGE_EVENT, value);
+        }
+    }
+
+    fn apply_camera(&self, map: &MKMapView, camera: MapCamera) {
+        if self.last_camera.borrow().as_ref() == Some(&camera) {
+            return;
+        }
+        let (width, height) = self.viewport(map);
+        let zoom = camera.zoom.clamp(0.0, MAPKIT_MAX_ZOOM);
+        let (lat_span, lng_span) = convert::span_for_camera(camera.center.lat, zoom, width, height);
         let region = MKCoordinateRegion {
             center: CLLocationCoordinate2D {
                 latitude: camera.center.lat,
@@ -126,32 +184,23 @@ impl MapKitState {
         };
         // SAFETY: Valid main-thread MKMapView region update.
         unsafe { map.setRegion_animated(region, false) };
+        // Only record what MapKit accepted: if it silently clamps the region (zoom limit or
+        // world bounds) the host must report the accepted camera instead of echoing the
+        // requested one.
+        let accepted = self.accepted_camera(map);
+        *self.last_camera.borrow_mut() = Some(accepted);
+        if !camera_matches(&accepted, &camera) {
+            self.emit_camera(accepted);
+        }
     }
 
     fn emit_region_change(&self, map: &MKMapView) {
         if !self.alive.get() {
             return;
         }
-        // SAFETY: valid MKMapView region accessor call on the main thread.
-        let region = unsafe { map.region() };
-        let (width, height) = self.viewport.get();
-        let zoom = convert::zoom_for_span(
-            region.center.latitude,
-            region.span.latitudeDelta,
-            region.span.longitudeDelta,
-            width,
-            height,
-        );
-        let camera = MapCamera {
-            center: LngLat::new(region.center.longitude, region.center.latitude),
-            zoom,
-            bearing: None,
-            pitch: None,
-        };
+        let camera = self.accepted_camera(map);
         *self.last_camera.borrow_mut() = Some(camera);
-        if let Ok(value) = serde_json::to_value(camera) {
-            self.context.emit(REGION_CHANGE_EVENT, value);
-        }
+        self.emit_camera(camera);
     }
 
     fn apply_markers(&self, map: &MKMapView, markers: Vec<MapMarker>) {
@@ -475,7 +524,7 @@ impl MapKitMapView {
             tile_overlay: RefCell::new(None),
             tile_template: RefCell::new(None),
             last_camera: RefCell::new(None),
-            viewport: Cell::new((512.0, 384.0)),
+            viewport: Cell::new(None),
         });
         let delegate = MapKitDelegate::new(mtm, Rc::clone(&state));
         // SAFETY: main-thread MKMapView configuration and subview registration.
@@ -563,7 +612,7 @@ impl NativeComponent for MapKitMapView {
                     && width > 0.0
                     && height > 0.0
                 {
-                    self.state.viewport.set((width, height));
+                    self.state.viewport.set(Some((width, height)));
                 }
             },
             _ => {},
