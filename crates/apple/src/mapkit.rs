@@ -155,105 +155,133 @@ impl MapKitState {
     }
 
     fn apply_markers(&self, map: &MKMapView, markers: Vec<MapMarker>) {
-        let mut annotations = self.annotations.borrow_mut();
-        let removed: Vec<String> = annotations
-            .keys()
-            .filter(|id| !markers.iter().any(|marker| &marker.id == *id))
-            .cloned()
-            .collect();
-        for id in removed {
-            if let Some((annotation, _)) = annotations.remove(&id) {
-                // SAFETY: `annotation` was added to this map view and is removed on the main thread.
-                unsafe { map.removeAnnotation(ProtocolObject::from_ref(&*annotation)) };
+        let mut removed: Vec<Retained<MKPointAnnotation>> = Vec::new();
+        let mut added: Vec<(Retained<MKPointAnnotation>, MapMarker)> = Vec::new();
+        let mut moved: Vec<(Retained<MKPointAnnotation>, MapMarker)> = Vec::new();
+        {
+            let mut annotations = self.annotations.borrow_mut();
+            let removed_ids: Vec<String> = annotations
+                .keys()
+                .filter(|id| !markers.iter().any(|marker| &marker.id == *id))
+                .cloned()
+                .collect();
+            for id in removed_ids {
+                if let Some((annotation, _)) = annotations.remove(&id) {
+                    removed.push(annotation);
+                }
+            }
+            for marker in markers {
+                let existing = annotations
+                    .get(&marker.id)
+                    .map(|(annotation, current)| (annotation.clone(), current.clone()));
+                match existing {
+                    Some((annotation, current)) => {
+                        if current != marker {
+                            annotations.insert(marker.id.clone(), (annotation.clone(), marker.clone()));
+                            moved.push((annotation, marker));
+                        }
+                    },
+                    None => {
+                        // SAFETY: MKPointAnnotation is created on the main thread.
+                        let annotation = unsafe { MKPointAnnotation::new() };
+                        annotations.insert(marker.id.clone(), (annotation.clone(), marker.clone()));
+                        added.push((annotation, marker));
+                    },
+                }
             }
         }
-        for marker in markers {
+        for annotation in removed {
+            // SAFETY: `annotation` was added to this map view and is removed on the main thread.
+            unsafe { map.removeAnnotation(ProtocolObject::from_ref(&*annotation)) };
+        }
+        for (annotation, marker) in moved {
             let coordinate = CLLocationCoordinate2D {
                 latitude: marker.position.lat,
                 longitude: marker.position.lng,
             };
-            let existing = annotations
-                .get(&marker.id)
-                .map(|(annotation, current)| (annotation.clone(), current.clone()));
-            match existing {
-                Some((annotation, current)) => {
-                    if current != marker {
-                        // SAFETY: valid main-thread annotation mutations.
-                        unsafe {
-                            annotation.setCoordinate(coordinate);
-                            let title = marker.title.as_deref().map(NSString::from_str);
-                            annotation.setTitle(title.as_deref());
-                        }
-                        annotations.insert(marker.id.clone(), (annotation, marker));
-                    }
-                },
-                None => {
-                    // SAFETY: MKPointAnnotation is created and added on the main thread.
-                    let annotation = unsafe {
-                        let annotation = MKPointAnnotation::new();
-                        annotation.setCoordinate(coordinate);
-                        let title = marker.title.as_deref().map(NSString::from_str);
-                        annotation.setTitle(title.as_deref());
-                        map.addAnnotation(ProtocolObject::from_ref(&*annotation));
-                        annotation
-                    };
-                    annotations.insert(marker.id.clone(), (annotation, marker));
-                },
+            // SAFETY: valid main-thread annotation mutations.
+            unsafe {
+                annotation.setCoordinate(coordinate);
+                let title = marker.title.as_deref().map(NSString::from_str);
+                annotation.setTitle(title.as_deref());
             }
+        }
+        for (annotation, marker) in added {
+            let coordinate = CLLocationCoordinate2D {
+                latitude: marker.position.lat,
+                longitude: marker.position.lng,
+            };
+            // SAFETY: valid main-thread annotation mutations.
+            unsafe {
+                annotation.setCoordinate(coordinate);
+                let title = marker.title.as_deref().map(NSString::from_str);
+                annotation.setTitle(title.as_deref());
+            }
+            // SAFETY: the annotation belongs to this map view and is added on the main thread.
+            unsafe { map.addAnnotation(ProtocolObject::from_ref(&*annotation)) };
         }
     }
 
     fn apply_polylines(&self, map: &MKMapView, polylines: Vec<MapPolyline>) {
-        let mut stored = self.polylines.borrow_mut();
-        let mut styles = self.polyline_styles.borrow_mut();
-        let removed: Vec<String> = stored
-            .keys()
-            .filter(|id| !polylines.iter().any(|polyline| &polyline.id == *id))
-            .cloned()
-            .collect();
-        for id in removed {
-            if let Some((polyline, _)) = stored.remove(&id) {
-                // SAFETY: `polyline` was added to this map view and is removed on the main thread.
-                unsafe { map.removeOverlay(ProtocolObject::from_ref(&*polyline)) };
-                styles.remove(&object_ptr(&*polyline));
+        let mut removed: Vec<Retained<MKPolyline>> = Vec::new();
+        let mut added: Vec<Retained<MKPolyline>> = Vec::new();
+        {
+            let mut stored = self.polylines.borrow_mut();
+            let mut styles = self.polyline_styles.borrow_mut();
+            let removed_ids: Vec<String> = stored
+                .keys()
+                .filter(|id| !polylines.iter().any(|polyline| &polyline.id == *id))
+                .cloned()
+                .collect();
+            for id in removed_ids {
+                if let Some((polyline, _)) = stored.remove(&id) {
+                    styles.remove(&object_ptr(&*polyline));
+                    removed.push(polyline);
+                }
+            }
+            for polyline in polylines {
+                let changed = stored
+                    .get(&polyline.id)
+                    .is_some_and(|(_, existing)| existing != &polyline);
+                if changed && let Some((old, _)) = stored.remove(&polyline.id) {
+                    styles.remove(&object_ptr(&*old));
+                    removed.push(old);
+                }
+                if stored.contains_key(&polyline.id) || polyline.points.len() < 2 {
+                    continue;
+                }
+                let coordinates: Vec<CLLocationCoordinate2D> = polyline
+                    .points
+                    .iter()
+                    .map(|point| CLLocationCoordinate2D {
+                        latitude: point.lat,
+                        longitude: point.lng,
+                    })
+                    .collect();
+                let Some(ptr) = NonNull::new(coordinates.as_ptr() as *mut CLLocationCoordinate2D) else {
+                    continue;
+                };
+                // SAFETY: `coordinates` stays alive for the duration of the call and has `len` entries.
+                let line = unsafe { MKPolyline::polylineWithCoordinates_count(ptr, coordinates.len()) };
+                drop(coordinates);
+                let rgba = polyline
+                    .color
+                    .as_deref()
+                    .and_then(|color| nsh_map::parse_css_color(color).ok())
+                    .unwrap_or([37, 99, 235, 255]);
+                let width = polyline.width.map_or(3.0, |width| f64::from(width).max(0.5));
+                styles.insert(object_ptr(&*line), (rgba, width));
+                stored.insert(polyline.id.clone(), (line.clone(), polyline));
+                added.push(line);
             }
         }
-        for polyline in polylines {
-            let changed = stored
-                .get(&polyline.id)
-                .is_some_and(|(_, existing)| existing != &polyline);
-            if changed && let Some((old, _)) = stored.remove(&polyline.id) {
-                // SAFETY: replaces the stale overlay for this id on the main thread.
-                unsafe { map.removeOverlay(ProtocolObject::from_ref(&*old)) };
-                styles.remove(&object_ptr(&*old));
-            }
-            if stored.contains_key(&polyline.id) || polyline.points.len() < 2 {
-                continue;
-            }
-            let coordinates: Vec<CLLocationCoordinate2D> = polyline
-                .points
-                .iter()
-                .map(|point| CLLocationCoordinate2D {
-                    latitude: point.lat,
-                    longitude: point.lng,
-                })
-                .collect();
-            let Some(ptr) = NonNull::new(coordinates.as_ptr() as *mut CLLocationCoordinate2D) else {
-                continue;
-            };
-            // SAFETY: `coordinates` stays alive for the duration of the call and has `len` entries.
-            let line = unsafe { MKPolyline::polylineWithCoordinates_count(ptr, coordinates.len()) };
-            drop(coordinates);
-            let rgba = polyline
-                .color
-                .as_deref()
-                .and_then(|color| nsh_map::parse_css_color(color).ok())
-                .unwrap_or([37, 99, 235, 255]);
-            let width = polyline.width.map_or(3.0, |width| f64::from(width).max(0.5));
-            styles.insert(object_ptr(&*line), (rgba, width));
+        for old in removed {
+            // SAFETY: `old` was added to this map view and is removed on the main thread.
+            unsafe { map.removeOverlay(ProtocolObject::from_ref(&*old)) };
+        }
+        for line in added {
             // SAFETY: valid main-thread overlay registration.
             unsafe { map.addOverlay(ProtocolObject::from_ref(&*line)) };
-            stored.insert(polyline.id.clone(), (line, polyline));
         }
     }
 
@@ -264,22 +292,25 @@ impl MapKitState {
         }
         *stored = template.clone();
         drop(stored);
-        if let Some(old) = self.tile_overlay.borrow_mut().take() {
+        let old = self.tile_overlay.borrow_mut().take();
+        if let Some(old) = old {
             // SAFETY: removes the previous tile overlay on the main thread.
             unsafe { map.removeOverlay(ProtocolObject::from_ref(&*old)) };
         }
         match template {
             Some(template) => {
                 let url_template = NSString::from_str(&template);
-                // SAFETY: MKTileOverlay is created and added on the main thread.
+                // SAFETY: MKTileOverlay is created on the main thread.
                 let overlay = unsafe {
                     let overlay =
                         MKTileOverlay::initWithURLTemplate(MKTileOverlay::alloc(), Some(&url_template));
                     overlay.setCanReplaceMapContent(true);
-                    map.addOverlay(ProtocolObject::from_ref(&*overlay));
                     overlay
                 };
-                *self.tile_overlay.borrow_mut() = Some(overlay);
+                *self.tile_overlay.borrow_mut() = Some(overlay.clone());
+                // SAFETY: valid main-thread overlay registration; the overlay is already
+                // recorded so the delegate's `rendererForOverlay:` sees it.
+                unsafe { map.addOverlay(ProtocolObject::from_ref(&*overlay)) };
             },
             None => {
                 // SAFETY: restores the standard Apple basemap on the main thread.
@@ -332,24 +363,19 @@ impl MapKitState {
 
     fn overlay_renderer(&self, overlay: &ProtocolObject<dyn MKOverlay>) -> Retained<MKOverlayRenderer> {
         let ptr = object_ptr(overlay);
-        if let Some(tile) = self.tile_overlay.borrow().as_ref()
-            && object_ptr(&**tile) == ptr
+        let tile = self.tile_overlay.borrow().clone();
+        if let Some(tile) = tile
+            && object_ptr(&*tile) == ptr
         {
             // SAFETY: `tile` is the MKTileOverlay backing this overlay.
             let renderer =
-                unsafe { MKTileOverlayRenderer::initWithTileOverlay(MKTileOverlayRenderer::alloc(), tile) };
+                unsafe { MKTileOverlayRenderer::initWithTileOverlay(MKTileOverlayRenderer::alloc(), &tile) };
             return Retained::into_super(renderer);
         }
-        if let Some((rgba, width)) = self.polyline_styles.borrow().get(&ptr).copied()
-            && let Some((polyline, _)) = self
-                .polylines
-                .borrow()
-                .values()
-                .find(|(candidate, _)| object_ptr(&**candidate) == ptr)
-        {
+        if let Some((polyline, rgba, width)) = self.polyline_style(ptr) {
             // SAFETY: `polyline` is the MKPolyline backing this overlay.
             let renderer = unsafe {
-                let renderer = MKPolylineRenderer::initWithPolyline(MKPolylineRenderer::alloc(), polyline);
+                let renderer = MKPolylineRenderer::initWithPolyline(MKPolylineRenderer::alloc(), &polyline);
                 renderer.setStrokeColor(Some(&rgba_color(rgba)));
                 renderer.setLineWidth(width);
                 renderer
@@ -359,6 +385,17 @@ impl MapKitState {
         // SAFETY: fallback renderer for unknown overlay kinds.
         let overlay_ref: &ProtocolObject<dyn MKOverlay> = overlay;
         unsafe { MKOverlayRenderer::initWithOverlay(MKOverlayRenderer::alloc(), overlay_ref) }
+    }
+
+    fn polyline_style(&self, ptr: usize) -> Option<(Retained<MKPolyline>, [u8; 4], f64)> {
+        let (rgba, width) = self.polyline_styles.borrow().get(&ptr).copied()?;
+        let polyline = self
+            .polylines
+            .borrow()
+            .values()
+            .find(|(candidate, _)| object_ptr(&**candidate) == ptr)
+            .map(|(candidate, _)| candidate.clone())?;
+        Some((polyline, rgba, width))
     }
 }
 
